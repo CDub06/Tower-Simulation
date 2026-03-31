@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HighRise</title>
+  <!-- Pixel-style font -->
+  <link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
+  <style>
+    /* =========================================================
+       BASE STYLES — keep everything tight, no scrollbars
+    ========================================================= */
+    *, *::before, *::after {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0d0d1a;
+      font-family: 'VT323', monospace;
+    }
+
+    #gameCanvas {
+      display: block;
+      /* CSS-level pixel rendering hint (browser varies) */
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+  </style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+
+<script>
+/* ============================================================
+   SECTION 1 — CONSTANTS
+   All fixed layout/grid numbers live here so nothing is magic.
+============================================================ */
+
+const COLS      = 9;          // units wide per floor
+const FLOORS    = 60;         // total floors in the tower
+const CELL_W    = 32;         // pixels wide per cell
+const CELL_H    = 20;         // pixels tall per cell (floor height)
+
+const TOWER_PX_W = COLS   * CELL_W;   // 288 px — full tower width
+const TOWER_PX_H = FLOORS * CELL_H;   // 1200 px — full tower height (virtual)
+
+// UI chrome dimensions
+const SIDEBAR_L  = 200;   // left stats sidebar width
+const SIDEBAR_R  = 180;   // right build menu sidebar width
+const BOTTOM_H   = 60;    // bottom event log bar height
+const LABEL_W    = 52;    // floor-number column between sidebar and grid
+
+// Tower grid screen origin (top-left of cell [col=0, floor=60])
+const GRID_X     = SIDEBAR_L + LABEL_W;   // 252
+const GRID_Y_TOP = 8;                      // small top padding
+
+// Grid line / cell colours
+const COL_CELL_A   = '#0f1520';   // even-floor cell bg
+const COL_CELL_B   = '#121828';   // odd-floor cell bg
+const COL_GRIDLINE = '#1e2d3d';   // grid stroke
+const COL_LABEL    = '#3d6070';   // floor-number text
+const COL_GROUND   = '#4a7a3a';   // ground line under floor 1
+
+// Sidebar/chrome colours
+const COL_SIDEBAR_BG  = '#080e18';
+const COL_SIDEBAR_BOR = '#1e3050';
+const COL_TITLE_GOLD  = '#f5c842';
+const COL_SUBTITLE    = '#7aafc4';
+
+/* ============================================================
+   SECTION 2 — GLOBAL STATE
+   Simple flat object; expanded later when game logic is added.
+============================================================ */
+
+const state = {
+  started:  false,    // false = show title screen
+  scrollY:  0,        // vertical scroll offset (px from top of tower virtual canvas)
+  maxScrollY: 0,      // computed in resize(); clamps scrollY
+};
+
+/* ============================================================
+   SECTION 3 — CANVAS SETUP
+============================================================ */
+
+let canvas, ctx;
+let canvasW = 0, canvasH = 0;
+
+function initCanvas() {
+  canvas = document.getElementById('gameCanvas');
+  ctx    = canvas.getContext('2d');
+
+  // Disable anti-aliasing for pixel-crisp rendering
+  ctx.imageSmoothingEnabled = false;
+
+  resize();
+  window.addEventListener('resize', resize);
+}
+
+function resize() {
+  canvasW = window.innerWidth;
+  canvasH = window.innerHeight;
+  canvas.width  = canvasW;
+  canvas.height = canvasH;
+
+  // Always re-disable smoothing after resize (browsers reset it)
+  ctx.imageSmoothingEnabled = false;
+
+  // Height of the visible tower viewport (between top pad and bottom bar)
+  const viewH  = canvasH - GRID_Y_TOP - BOTTOM_H;
+  state.maxScrollY = Math.max(0, TOWER_PX_H - viewH);
+
+  // Start scrolled to the bottom so floor 1 is visible
+  if (!state.started) {
+    state.scrollY = state.maxScrollY;
+  }
+}
+
+/* ============================================================
+   SECTION 4 — TITLE SCREEN
+   Pre-generate the random lit-window pattern once so it
+   doesn't flicker on every frame redraw.
+============================================================ */
+
+// Each entry: { x, y, w, h } in silhouette-local coords
+const titleWindows = [];
+let titleWindowsBuilt = false;
+
+function buildTitleWindows(silX, silY, silW, silH) {
+  if (titleWindowsBuilt) return;
+  titleWindowsBuilt = true;
+
+  const ROWS    = 22;
+  const WIN_COL = 5;
+  const GAP_X   = 16;
+  const GAP_Y   = 14;
+  const WIN_W   = 10;
+  const WIN_H   = 6;
+  const START_X = silX + 10;
+  const START_Y = silY + 12;
+
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < WIN_COL; c++) {
+      if (Math.random() > 0.38) {          // ~62 % chance lit
+        titleWindows.push({
+          x: START_X + c * GAP_X,
+          y: START_Y + r * GAP_Y,
+          w: WIN_W,
+          h: WIN_H,
+        });
+      }
+    }
+  }
+}
+
+function drawTitleScreen() {
+  // ---- dark sky background ----
+  ctx.fillStyle = '#08081a';
+  ctx.fillRect(0, 0, canvasW, canvasH);
+
+  // ---- decorative tower silhouette centred behind the title ----
+  const silW = 130;
+  const silH = Math.min(canvasH * 0.65, 440);
+  const silX = canvasW / 2 - silW / 2;
+  const silY = canvasH - silH;
+
+  // Build window positions once
+  buildTitleWindows(silX, silY, silW, silH);
+
+  // Tower body
+  ctx.fillStyle = '#121830';
+  ctx.fillRect(silX, silY, silW, silH);
+
+  // Lit windows
+  ctx.fillStyle = '#f5c842';
+  for (const w of titleWindows) {
+    ctx.fillRect(w.x, w.y, w.w, w.h);
+  }
+
+  // Faint gradient overlay so the tower fades into the bg at bottom
+  const grad = ctx.createLinearGradient(0, canvasH - 80, 0, canvasH);
+  grad.addColorStop(0, 'rgba(8,8,26,0)');
+  grad.addColorStop(1, 'rgba(8,8,26,1)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(silX - 20, canvasH - 100, silW + 40, 100);
+
+  // ---- "HIGHRISE" title ----
+  const titleY = canvasH / 2 - 90;
+
+  // Subtle drop-shadow trick — draw offset copy first
+  ctx.fillStyle = '#7a5800';
+  ctx.font = 'bold 88px VT323';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('HIGHRISE', canvasW / 2 + 3, titleY + 3);
+
+  ctx.fillStyle = COL_TITLE_GOLD;
+  ctx.fillText('HIGHRISE', canvasW / 2, titleY);
+
+  // ---- tagline ----
+  ctx.fillStyle = COL_SUBTITLE;
+  ctx.font = '34px VT323';
+  ctx.fillText('Build. Manage. Prosper.', canvasW / 2, titleY + 56);
+
+  // ---- START GAME button ----
+  const btnW  = 220;
+  const btnH  = 52;
+  const btnX  = canvasW / 2 - btnW / 2;
+  const btnY  = canvasH / 2 + 40;
+
+  // Button fill + border (pixel-art style: no rounded corners)
+  ctx.fillStyle   = '#1a3d5c';
+  ctx.fillRect(btnX, btnY, btnW, btnH);
+
+  ctx.strokeStyle = '#5ab4f0';
+  ctx.lineWidth   = 2;
+  ctx.strokeRect(btnX + 0.5, btnY + 0.5, btnW - 1, btnH - 1);
+
+  // Inner highlight line at top
+  ctx.strokeStyle = '#8ad0ff';
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(btnX + 2, btnY + 2);
+  ctx.lineTo(btnX + btnW - 2, btnY + 2);
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font      = '30px VT323';
+  ctx.fillText('▶  START GAME', canvasW / 2, btnY + btnH / 2 + 2);
+
+  // ---- version watermark ----
+  ctx.fillStyle = '#2a3a4a';
+  ctx.font      = '18px VT323';
+  ctx.fillText('v0.1', canvasW / 2, btnY + btnH + 26);
+
+  // Reset alignment for other draw calls
+  ctx.textAlign    = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+/* ============================================================
+   SECTION 5 — TOWER GRID DRAWING
+   Converts floor/column indices to screen coordinates,
+   clips to the viewport, draws cell backgrounds and grid lines,
+   then labels every 5th floor on the left margin.
+============================================================ */
+
+/**
+ * Returns the screen Y coordinate of a floor's TOP edge.
+ * Floor 1 = bottom, Floor 60 = top.
+ * @param {number} floor  1-based floor number
+ */
+function floorScreenY(floor) {
+  // In the virtual tower, floor `floor` top edge is at:
+  //   towerY = (FLOORS - floor) * CELL_H   (0 = topmost pixel)
+  const towerY = (FLOORS - floor) * CELL_H;
+  // Map into screen space with scroll offset
+  return GRID_Y_TOP + towerY - state.scrollY;
+}
+
+function drawTowerGrid() {
+  const viewH = canvasH - GRID_Y_TOP - BOTTOM_H;   // visible tower height
+
+  // ---- clip so nothing bleeds into sidebars or bottom bar ----
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(SIDEBAR_L, GRID_Y_TOP, LABEL_W + TOWER_PX_W, viewH);
+  ctx.clip();
+
+  // ---- cell backgrounds + grid lines ----
+  for (let f = 1; f <= FLOORS; f++) {
+    const sy = floorScreenY(f);
+
+    // Skip floors entirely outside the viewport
+    if (sy + CELL_H < GRID_Y_TOP || sy > GRID_Y_TOP + viewH) continue;
+
+    for (let c = 0; c < COLS; c++) {
+      const sx = GRID_X + c * CELL_W;
+
+      // Alternating row shade for readability
+      ctx.fillStyle = (f % 2 === 0) ? COL_CELL_B : COL_CELL_A;
+      ctx.fillRect(sx, sy, CELL_W, CELL_H);
+
+      // Grid border (offset by 0.5 for crisp 1-px lines on integer coords)
+      ctx.strokeStyle = COL_GRIDLINE;
+      ctx.lineWidth   = 1;
+      ctx.strokeRect(sx + 0.5, sy + 0.5, CELL_W - 1, CELL_H - 1);
+    }
+  }
+
+  // ---- ground line just below floor 1 ----
+  const groundY = floorScreenY(1) + CELL_H;
+  if (groundY >= GRID_Y_TOP && groundY <= GRID_Y_TOP + viewH) {
+    ctx.strokeStyle = COL_GROUND;
+    ctx.lineWidth   = 3;
+    ctx.beginPath();
+    ctx.moveTo(GRID_X,              groundY);
+    ctx.lineTo(GRID_X + TOWER_PX_W, groundY);
+    ctx.stroke();
+  }
+
+  // ---- floor number labels (every 5 floors + floor 1) ----
+  ctx.fillStyle    = COL_LABEL;
+  ctx.font         = '14px VT323';
+  ctx.textAlign    = 'right';
+  ctx.textBaseline = 'middle';
+
+  for (let f = 1; f <= FLOORS; f++) {
+    if (f !== 1 && f % 5 !== 0) continue;
+
+    const sy = floorScreenY(f);
+    if (sy + CELL_H < GRID_Y_TOP || sy > GRID_Y_TOP + viewH) continue;
+
+    ctx.fillText(
+      String(f),
+      SIDEBAR_L + LABEL_W - 6,     // right-align just before the grid
+      sy + CELL_H / 2              // vertically centred on the floor row
+    );
+
+    // Short tick mark from label to grid edge
+    ctx.strokeStyle = COL_LABEL;
+    ctx.lineWidth   = 1;
+    ctx.beginPath();
+    ctx.moveTo(SIDEBAR_L + LABEL_W - 4, sy + CELL_H / 2);
+    ctx.lineTo(GRID_X,                  sy + CELL_H / 2);
+    ctx.stroke();
+  }
+
+  // ---- thin border around the entire tower grid ----
+  ctx.strokeStyle = '#1e3050';
+  ctx.lineWidth   = 1;
+  ctx.strokeRect(GRID_X + 0.5, GRID_Y_TOP + 0.5, TOWER_PX_W - 1, viewH - 1);
+
+  ctx.restore();
+}
+
+/* ============================================================
+   SECTION 6 — UI CHROME (sidebars, bottom bar)
+   Draws the static panel backgrounds and placeholder text.
+   Game logic will fill these in later.
+============================================================ */
+
+function drawLeftSidebar() {
+  // Background
+  ctx.fillStyle = COL_SIDEBAR_BG;
+  ctx.fillRect(0, 0, SIDEBAR_L, canvasH);
+
+  // Right border
+  ctx.strokeStyle = COL_SIDEBAR_BOR;
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(SIDEBAR_L + 0.5, 0);
+  ctx.lineTo(SIDEBAR_L + 0.5, canvasH);
+  ctx.stroke();
+
+  // Title
+  ctx.fillStyle    = COL_TITLE_GOLD;
+  ctx.font         = '34px VT323';
+  ctx.textAlign    = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('HIGHRISE', SIDEBAR_L / 2, 26);
+
+  // Divider under title
+  ctx.strokeStyle = '#1e3050';
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(8,           42);
+  ctx.lineTo(SIDEBAR_L - 8, 42);
+  ctx.stroke();
+
+  // Placeholder stat rows
+  const stats = [
+    { label: 'Funds',     value: '$250,000' },
+    { label: 'Day',       value: '1'         },
+    { label: 'Clock',     value: '08:00'     },
+    { label: 'Happiness', value: '--'        },
+    { label: 'Net/day',   value: '--'        },
+  ];
+
+  ctx.font         = '18px VT323';
+  ctx.textAlign    = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  let ry = 62;
+  for (const s of stats) {
+    ctx.fillStyle = '#3d6070';
+    ctx.fillText(s.label, 12, ry);
+    ctx.fillStyle = '#c8e8f0';
+    ctx.textAlign = 'right';
+    ctx.fillText(s.value, SIDEBAR_L - 10, ry);
+    ctx.textAlign = 'left';
+    ry += 26;
+  }
+}
+
+function drawRightSidebar() {
+  const rx = canvasW - SIDEBAR_R;
+
+  // Background
+  ctx.fillStyle = COL_SIDEBAR_BG;
+  ctx.fillRect(rx, 0, SIDEBAR_R, canvasH);
+
+  // Left border
+  ctx.strokeStyle = COL_SIDEBAR_BOR;
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(rx + 0.5, 0);
+  ctx.lineTo(rx + 0.5, canvasH);
+  ctx.stroke();
+
+  // Header
+  ctx.fillStyle    = COL_SUBTITLE;
+  ctx.font         = '26px VT323';
+  ctx.textAlign    = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BUILD', rx + SIDEBAR_R / 2, 26);
+
+  ctx.strokeStyle = '#1e3050';
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(rx + 8,            42);
+  ctx.lineTo(rx + SIDEBAR_R - 8, 42);
+  ctx.stroke();
+
+  // Placeholder room type buttons
+  const rooms = [
+    { name: 'Office',      cost: '$25,000', col: '#5a8fd4' },
+    { name: 'Condo',       cost: '$18,000', col: '#7aaf6a' },
+    { name: 'Co-Working',  cost: '$32,000', col: '#c49a3a' },
+    { name: 'Gym',         cost: '$14,000', col: '#d4705a' },
+    { name: 'Rooftop Bar', cost: '$45,000', col: '#9a5ac4' },
+    { name: 'Elevator',    cost: '$8k/fl',  col: '#aaaaaa' },
+  ];
+
+  let by = 58;
+  for (const r of rooms) {
+    const bx = rx + 8;
+    const bw = SIDEBAR_R - 16;
+    const bh = 42;
+
+    // Button bg
+    ctx.fillStyle = '#111a28';
+    ctx.fillRect(bx, by, bw, bh);
+
+    // Colour accent bar on left
+    ctx.fillStyle = r.col;
+    ctx.fillRect(bx, by, 4, bh);
+
+    // Room border
+    ctx.strokeStyle = '#1e3050';
+    ctx.lineWidth   = 1;
+    ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+
+    // Name
+    ctx.fillStyle    = '#ddeeff';
+    ctx.font         = '18px VT323';
+    ctx.textAlign    = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(r.name, bx + 10, by + 18);
+
+    // Cost
+    ctx.fillStyle = '#6a9a5a';
+    ctx.font      = '16px VT323';
+    ctx.fillText(r.cost, bx + 10, by + 34);
+
+    by += bh + 6;
+  }
+
+  ctx.textAlign    = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawBottomBar() {
+  const bx = SIDEBAR_L;
+  const by = canvasH - BOTTOM_H;
+  const bw = canvasW - SIDEBAR_L - SIDEBAR_R;
+
+  // Background
+  ctx.fillStyle = '#06080f';
+  ctx.fillRect(bx, by, bw, BOTTOM_H);
+
+  // Top border
+  ctx.strokeStyle = COL_SIDEBAR_BOR;
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(bx,      by + 0.5);
+  ctx.lineTo(bx + bw, by + 0.5);
+  ctx.stroke();
+
+  // "EVENT LOG" label
+  ctx.fillStyle    = '#2a4a5a';
+  ctx.font         = '16px VT323';
+  ctx.textAlign    = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('EVENT LOG', bx + 10, by + 20);
+
+  // Placeholder message
+  ctx.fillStyle = '#3d6070';
+  ctx.font      = '18px VT323';
+  ctx.fillText('Welcome to HighRise! Scroll to explore your tower.', bx + 100, by + 20);
+
+  // Scroll hint on the right
+  ctx.fillStyle    = '#1e3050';
+  ctx.font         = '16px VT323';
+  ctx.textAlign    = 'right';
+  ctx.fillText('[ mouse wheel to scroll ]', bx + bw - 10, by + 20);
+
+  // Floor indicator
+  const viewH        = canvasH - GRID_Y_TOP - BOTTOM_H;
+  const visibleFloor = Math.round(FLOORS - (state.scrollY + viewH / 2) / CELL_H);
+  const clamped      = Math.max(1, Math.min(FLOORS, visibleFloor));
+  ctx.fillStyle    = '#2a4a5a';
+  ctx.textAlign    = 'left';
+  ctx.fillText(`Viewing near floor ${clamped}`, bx + 10, by + 42);
+
+  ctx.textAlign    = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+/* ============================================================
+   SECTION 7 — MAIN DRAW PASS
+   Called every frame. Order matters: background first,
+   then grid, then chrome (chrome draws over grid edges).
+============================================================ */
+
+function drawGame() {
+  // Sky/bg fill
+  ctx.fillStyle = '#0d0d1a';
+  ctx.fillRect(0, 0, canvasW, canvasH);
+
+  drawTowerGrid();
+
+  // Sidebars drawn after grid so they cover grid overdraw
+  drawLeftSidebar();
+  drawRightSidebar();
+  drawBottomBar();
+}
+
+/* ============================================================
+   SECTION 8 — GAME LOOP
+============================================================ */
+
+function loop() {
+  requestAnimationFrame(loop);
+
+  if (!state.started) {
+    drawTitleScreen();
+  } else {
+    drawGame();
+  }
+}
+
+/* ============================================================
+   SECTION 9 — INPUT HANDLING
+============================================================ */
+
+function onWheel(e) {
+  if (!state.started) return;
+  e.preventDefault();
+
+  // deltaY > 0 → scroll down (toward lower floors); clamp to valid range
+  state.scrollY = Math.max(
+    0,
+    Math.min(state.maxScrollY, state.scrollY + e.deltaY * 0.9)
+  );
+}
+
+function onClick(e) {
+  const rect = canvas.getBoundingClientRect();
+  const mx   = e.clientX - rect.left;
+  const my   = e.clientY - rect.top;
+
+  if (!state.started) {
+    // Hit-test the "Start Game" button
+    const btnW = 220, btnH = 52;
+    const btnX = canvasW / 2 - btnW / 2;
+    const btnY = canvasH / 2 + 40;
+
+    if (mx >= btnX && mx <= btnX + btnW && my >= btnY && my <= btnY + btnH) {
+      state.started = true;
+      state.scrollY = state.maxScrollY;   // snap to floor 1
+    }
+  }
+}
+
+/* ============================================================
+   SECTION 10 — BOOTSTRAP
+============================================================ */
+
+window.addEventListener('load', () => {
+  initCanvas();
+
+  canvas.addEventListener('wheel',   onWheel,  { passive: false });
+  canvas.addEventListener('click',   onClick);
+
+  // Kick off the render loop
+  requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
